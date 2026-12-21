@@ -443,7 +443,22 @@ namespace Occtoo.Onboarding.Sdk
                 };
             }
 
-            var uploadResponse = await CreateObservableUpload(client, fileId.Value, content, 0L, token, cancellationToken).LastOrDefaultAsync();
+            Progress uploadResponse;
+            try
+            {
+                uploadResponse = await CreateObservableUpload(client, fileId.Value, content, 0L, token, cancellationToken).LastOrDefaultAsync();
+            }
+            catch (UploadChunkFailedException ex)
+            {
+                // The upload now exists on the server with only part of the file, so the caller gets the
+                // status ingest (or whatever sat in front of it) actually answered, not a generic failure.
+                return new ApiResult<MediaFileDto>
+                {
+                    Errors = new Error[1] { new Error(ex.Message) },
+                    StatusCode = ex.StatusCode
+                };
+            }
+
             if (!uploadResponse.IsCompleted)
             {
                 return new ApiResult<MediaFileDto>
@@ -681,7 +696,10 @@ namespace Occtoo.Onboarding.Sdk
                 token = await GetTokenThroughCache(valueOrDefaultCancelToken);
             }
 
-            var message = new HttpRequestMessage(new HttpMethod("patch"), $"media/uploads/files/{fileId}")
+            // Uppercase on purpose. .NET Framework sends the method exactly as written, and Cloudflare in front
+            // of ingest.occtoo.com rejects any method that is not uppercase with a 400 of its own, before the
+            // request reaches ingest. Modern .NET normalises "patch" to "PATCH", which hid this.
+            var message = new HttpRequestMessage(new HttpMethod("PATCH"), $"media/uploads/files/{fileId}")
             {
                 Headers =
                 {
@@ -716,7 +734,7 @@ namespace Occtoo.Onboarding.Sdk
                         new MemoryStream(buffer),
                         token,
                         valueOrDefaultCancelToken);
-                    currentOffset = Int32.Parse(patchResponse.Headers.GetValues("Upload-Offset").First());
+                    currentOffset = await ReadUploadOffset(patchResponse, currentOffset);
                     observer.OnNext(new Progress(content.Length, currentOffset, (currentOffset / content.Length) * 100,
                         content.Length == currentOffset));
                 }
@@ -724,6 +742,46 @@ namespace Occtoo.Onboarding.Sdk
                 observer.OnCompleted();
             });
             return observable;
+        }
+
+        private const int MaxErrorBodyCharacters = 500;
+
+        // A failed chunk used to surface as "The given header was not found." because the offset header was
+        // read without looking at the status first. Check the status, then the header, and say which failed.
+        private static async Task<long> ReadUploadOffset(HttpResponseMessage response, long sentOffset)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = response.Content == null ? string.Empty : await response.Content.ReadAsStringAsync();
+                if (body.Length > MaxErrorBodyCharacters)
+                {
+                    body = body.Substring(0, MaxErrorBodyCharacters) + "...";
+                }
+
+                throw new UploadChunkFailedException(
+                    (int)response.StatusCode,
+                    $"Upload chunk at offset {sentOffset} failed with {(int)response.StatusCode} {response.ReasonPhrase}: {body}");
+            }
+
+            if (!response.Headers.TryGetValues("Upload-Offset", out var values)
+                || !long.TryParse(values.FirstOrDefault(), out var offset))
+            {
+                throw new UploadChunkFailedException(
+                    500,
+                    $"Upload chunk at offset {sentOffset} returned {(int)response.StatusCode} {response.ReasonPhrase} without a valid Upload-Offset header.");
+            }
+
+            return offset;
+        }
+
+        private sealed class UploadChunkFailedException : Exception
+        {
+            public UploadChunkFailedException(int statusCode, string message) : base(message)
+            {
+                StatusCode = statusCode;
+            }
+
+            public int StatusCode { get; }
         }
 
         private static Result<string, Error> GetFileId(HttpResponseMessage response)
