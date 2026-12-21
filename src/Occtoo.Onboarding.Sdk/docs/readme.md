@@ -94,9 +94,6 @@ Fixes media uploads failing on .NET Framework with "The given header was not fou
 * A chunk answered without a valid `Upload-Offset` header returns an error result with status 500
   instead of throwing.
 
-Uploads that already failed this way stay at zero bytes, and a new upload with the same unique
-identifier is still refused with "already exists". Upgrading does not finish them.
-
 ## Release Notes 3.1.0
 Fixes uploads failing with "A task was canceled.":
 * The request timeout can now be set per client through a new constructor overload. Callers that do not
