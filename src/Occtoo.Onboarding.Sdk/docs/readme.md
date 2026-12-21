@@ -83,6 +83,20 @@ it. `UploadFile`, `UploadFileIfNotExist` and `UploadFileIfNotExistAsync` take it
 
 [Code repository on github](https://github.com/Occtoo/Occtoo.Onboarding.Sdk)
 
+## Release Notes 3.1.1
+Fixes media uploads failing on .NET Framework with "The given header was not found.":
+* Upload chunks are sent as `PATCH`. They were sent as lowercase `patch`, which .NET Framework puts on
+  the wire as written and which Cloudflare in front of ingest.occtoo.com rejects with a 400 before the
+  request reaches ingest. Modern .NET clients already sent `PATCH` and are unaffected.
+* A failed chunk now returns an error result with the status code and the start of the body the server
+  sent, e.g. `Upload chunk at offset 0 failed with 400 Bad Request: ...`. It used to throw "The given
+  header was not found." because the response was read for `Upload-Offset` without checking its status.
+* A chunk answered without a valid `Upload-Offset` header returns an error result with status 500
+  instead of throwing.
+
+Uploads that already failed this way stay at zero bytes, and a new upload with the same unique
+identifier is still refused with "already exists". Upgrading does not finish them.
+
 ## Release Notes 3.1.0
 Fixes uploads failing with "A task was canceled.":
 * The request timeout can now be set per client through a new constructor overload. Callers that do not
