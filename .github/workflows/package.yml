@@ -1,0 +1,74 @@
+name: package
+
+# Builds the SDK, runs the tests that need no credentials, and uploads the NuGet packages as a
+# downloadable artifact. Publishing to nuget.org is still a manual step.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  SOLUTION: src/Occtoo.Onboarding.Sdk.sln
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # The test project targets net6.0 and net8.0, so both runtimes are needed to run it.
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+
+      - name: Restore
+        run: dotnet restore "$SOLUTION"
+
+      - name: Build
+        run: dotnet build "$SOLUTION" --configuration Release --no-restore
+
+      # OnboardingServiceClientTest calls the real ingest API and needs data provider credentials
+      # in user secrets, so only the offline tests run here.
+      - name: Test
+        run: >-
+          dotnet test "$SOLUTION"
+          --configuration Release
+          --no-build
+          --filter "FullyQualifiedName~UploadChunkTest|FullyQualifiedName~RequestTimeoutTest"
+
+      - name: Pack
+        run: >-
+          dotnet pack src/Occtoo.Onboarding.Sdk/Occtoo.Onboarding.Sdk.csproj
+          --configuration Release
+          --no-build
+          --output artifacts/packages
+          -p:IncludeSymbols=true
+          -p:SymbolPackageFormat=snupkg
+
+      - name: Read package version
+        id: version
+        run: echo "version=$(dotnet msbuild src/Occtoo.Onboarding.Sdk/Occtoo.Onboarding.Sdk.csproj -getProperty:Version)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: Occtoo.Onboarding.Sdk.${{ steps.version.outputs.version }}
+          path: artifacts/packages/*
+          if-no-files-found: error
